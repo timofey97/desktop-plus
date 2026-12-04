@@ -10,6 +10,7 @@ import {
   Repository,
   getForkContributionTarget,
   getUpdateBranchStrategy,
+  getRepositoryAccountIdentity,
   isRepositoryWithForkedGitHubRepository,
 } from '../../models/repository'
 import { Dialog, DialogContent, DialogError, DialogFooter } from '../dialog'
@@ -41,8 +42,11 @@ import { getAvailableEditors } from '../../lib/editors/lookup'
 import { UpdateBranchStrategy } from '../../lib/update-branch-strategy'
 import { EditorOverride } from '../../models/editor-override'
 import { Select } from '../lib/select'
+import { ICommitIdentitySettings } from '../../lib/managed-commit-identity'
+import { Appearance } from './appearance'
 
 interface IRepositorySettingsProps {
+  readonly commitIdentitySettings?: ICommitIdentitySettings
   readonly initialSelectedTab?: RepositorySettingsTab
   readonly dispatcher: Dispatcher
   readonly remote: IRemote | null
@@ -57,6 +61,7 @@ export enum RepositorySettingsTab {
   IgnoredFiles,
   GitConfig,
   Integrations,
+  Appearance,
   ForkSettings,
 }
 
@@ -89,6 +94,9 @@ interface IRepositorySettingsState {
   readonly customEditor: ICustomIntegration
   readonly useSystemDefaultProgram: boolean
   readonly selectedLogin?: string | null
+  readonly alias: string
+  readonly iconColor: string | null
+  readonly icon: string | null
 }
 
 export class RepositorySettings extends React.Component<
@@ -132,6 +140,9 @@ export class RepositorySettings extends React.Component<
       },
       useSystemDefaultProgram:
         props.repository.customEditorOverride?.useSystemDefaultProgram ?? false,
+      alias: props.repository.alias ?? '',
+      iconColor: props.repository.iconColor,
+      icon: props.repository.icon,
     }
   }
 
@@ -254,6 +265,10 @@ export class RepositorySettings extends React.Component<
               <Octicon className="icon" symbol={octicons.person} />
               Integrations
             </span>
+            <span>
+              <Octicon className="icon" symbol={octicons.paintbrush} />
+              Appearance
+            </span>
             {showForkSettings && (
               <span>
                 <Octicon className="icon" symbol={octicons.repoForked} />
@@ -322,8 +337,18 @@ export class RepositorySettings extends React.Component<
       }
 
       case RepositorySettingsTab.GitConfig: {
+        const endpoint = this.props.repository.gitHubRepository?.endpoint
+        const login = this.selectedLogin
+        const identity =
+          endpoint === undefined || login === null
+            ? undefined
+            : this.props.commitIdentitySettings?.identities.find(i =>
+                isSameAccount(i, { endpoint, login })
+              )
         return (
           <GitConfig
+            managedCommitIdentityEnabled={this.usesManagedCommitIdentity}
+            managedCommitIdentity={identity}
             account={this.selectedAccount}
             gitConfigLocation={this.state.gitConfigLocation}
             updateBranchStrategy={this.state.updateBranchStrategy}
@@ -363,6 +388,20 @@ export class RepositorySettings extends React.Component<
         )
       }
 
+      case RepositorySettingsTab.Appearance: {
+        return (
+          <Appearance
+            repository={this.props.repository}
+            alias={this.state.alias}
+            iconColor={this.state.iconColor}
+            icon={this.state.icon}
+            onAliasChanged={this.onAliasChanged}
+            onIconColorChanged={this.onIconColorChanged}
+            onIconChanged={this.onIconChanged}
+          />
+        )
+      }
+
       default:
         return assertNever(tab, `Unknown tab type: ${tab}`)
     }
@@ -372,6 +411,14 @@ export class RepositorySettings extends React.Component<
     return this.state.selectedLogin === undefined
       ? this.props.repository.login
       : this.state.selectedLogin
+  }
+
+  private get usesManagedCommitIdentity() {
+    return (
+      this.props.commitIdentitySettings?.mode === 'desktop' &&
+      this.props.repository.gitHubRepository !== null &&
+      this.selectedLogin !== null
+    )
   }
 
   private get selectedAccount() {
@@ -414,8 +461,10 @@ export class RepositorySettings extends React.Component<
           ))}
         </Select>
         <p className="repository-account-description">
-          The account used for GitHub API requests and HTTPS authentication.
-          This does not change your Git author name or email.
+          The account used for API requests and HTTPS authentication.
+          {this.props.commitIdentitySettings?.mode === 'desktop'
+            ? ' This also selects the commit identity used by GitHub Desktop.'
+            : ' This does not change your Git author name or email.'}
         </p>
       </div>
     )
@@ -534,9 +583,13 @@ export class RepositorySettings extends React.Component<
     let shouldRefreshAuthor = false
     const gitLocationChanged =
       this.state.gitConfigLocation !== this.state.initialGitConfigLocation
+    const managedIdentityEnabled =
+      this.props.commitIdentitySettings?.mode === 'desktop' &&
+      getRepositoryAccountIdentity(repository) !== null
 
     try {
       if (
+        !managedIdentityEnabled &&
         gitLocationChanged &&
         this.state.gitConfigLocation === GitConfigLocation.Global
       ) {
@@ -548,7 +601,10 @@ export class RepositorySettings extends React.Component<
           null,
           null
         )
-      } else if (this.state.gitConfigLocation === GitConfigLocation.Local) {
+      } else if (
+        !managedIdentityEnabled &&
+        this.state.gitConfigLocation === GitConfigLocation.Local
+      ) {
         // Otherwise, update the local name and email if needed
         const name =
           this.state.committerName !== this.state.initialCommitterName
@@ -597,6 +653,38 @@ export class RepositorySettings extends React.Component<
         repository,
         newEditorOverride
       )
+    }
+
+    if (this.state.alias !== (repository.alias ?? '')) {
+      try {
+        await this.props.dispatcher.changeRepositoryAlias(
+          repository,
+          this.state.alias.trim() || null
+        )
+      } catch (e) {
+        log.error(
+          `RepositorySettings: unable to change alias at ${this.props.repository.path}`,
+          e
+        )
+        errors.push(`Failed changing the repository alias: ${e}`)
+      }
+    }
+
+    const { icon, iconColor } = this.state
+    if (iconColor !== repository.iconColor || icon !== repository.icon) {
+      try {
+        await this.props.dispatcher.updateRepositoryIconAppearance(
+          repository,
+          icon,
+          iconColor
+        )
+      } catch (e) {
+        log.error(
+          `RepositorySettings: unable to change icon appearance at ${this.props.repository.path}`,
+          e
+        )
+        errors.push(`Failed changing the repository icon: ${e}`)
+      }
     }
 
     if (!errors.length) {
@@ -682,6 +770,18 @@ export class RepositorySettings extends React.Component<
     useSystemDefaultProgram: boolean
   ) => {
     this.setState({ useSystemDefaultProgram })
+  }
+
+  private onAliasChanged = (alias: string) => {
+    this.setState({ alias })
+  }
+
+  private onIconColorChanged = (iconColor: string | null) => {
+    this.setState({ iconColor })
+  }
+
+  private onIconChanged = (icon: string | null) => {
+    this.setState({ icon })
   }
 }
 

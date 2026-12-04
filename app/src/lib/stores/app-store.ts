@@ -4,6 +4,10 @@ import { AssistedCommitCoordinator } from '../assisted-commit/coordinator'
 import { recordAssistedCommitMetric } from '../assisted-commit/metrics'
 import { getStatus } from '../git/status'
 import * as Path from 'path'
+import {
+  CommitIdentityMode,
+  ICommitIdentityEdit,
+} from '../managed-commit-identity'
 import { writeFile } from 'fs/promises'
 import { stat } from 'fs/promises'
 import {
@@ -42,6 +46,7 @@ import {
 } from '../../models/editor-override'
 import { stageResolvedConflictFiles } from '../git/stage'
 import {
+  AccountSettingsSignInKind,
   AccountsStore,
   CloningRepositoriesStore,
   CopilotStore,
@@ -166,7 +171,9 @@ import {
   getAssistedCommitProtectedPaths,
   withRepositoryGitResourceMutation,
   canonicalMutationPath,
+  hasActiveAssistedCommitProtection,
   isRepositoryAffectedByAssistedCommit,
+  isRepositoryOverlappingAssistedCommit,
 } from '../git/repository-operation'
 import { storeCommitMode } from './helpers/commit-mode-storage'
 import {
@@ -315,6 +322,7 @@ import {
   listWorktrees,
   IAddWorktreeOptions,
   setConfigValue,
+  setGlobalConfigValue,
   removeConfigValue,
   resolveMainWorktreePath,
   removeWorktree,
@@ -371,6 +379,11 @@ import {
   getAssignmentOutcome,
   isMultiAccountEndpoint,
 } from '../stats/multi-account-stats'
+import {
+  getAccountRepositoryChanges,
+  getRepositoriesForAccountHost,
+  isPreviouslyUnknownAccount,
+} from '../account-repositories'
 import { hasShownWelcomeFlow, markWelcomeFlowComplete } from '../welcome'
 import { WindowState } from '../window-state'
 import { TypedBaseStore } from './base-store'
@@ -1586,6 +1599,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
     return {
       accounts: this.accounts,
+      commitIdentitySettings: this.accountsStore.getCommitIdentitySettings(),
       repositories,
       recentRepositories: this.recentRepositories,
       snoozedRepositories: this.snoozedRepositories,
@@ -2439,15 +2453,14 @@ export class AppStore extends TypedBaseStore<IAppState> {
       return
     }
 
-    const latestCompareState =
-      this.repositoryStateCache.get(repository).compareState
-    if (latestCompareState.allHistoryCommitSHAs !== commits) {
-      // The history list was replaced or extended while this batch was loading
+    // History may have been refreshed while this batch was loading.
+    const { compareState } = this.repositoryStateCache.get(repository)
+    if (compareState.allHistoryCommitSHAs !== commits) {
       return
     }
 
     // The search may have changed while the batch was loading
-    const searchQuery = latestCompareState.filteredHistoryCommitSearchQuery
+    const searchQuery = compareState.filteredHistoryCommitSearchQuery
     const searchFilter = parseCommitSearchFilter(searchQuery)
     const newFilteredCommits = newCommits.filter(sha =>
       commitMatchesSearchFilter(gitStore.commitLookup.get(sha), searchFilter)
@@ -2456,14 +2469,14 @@ export class AppStore extends TypedBaseStore<IAppState> {
     this.repositoryStateCache.updateCompareState(repository, () => ({
       allHistoryCommitSHAs: commits.concat(newCommits),
       filteredHistoryCommitSHAs:
-        latestCompareState.filteredHistoryCommitSHAs.concat(newFilteredCommits),
+        compareState.filteredHistoryCommitSHAs.concat(newFilteredCommits),
     }))
 
     if (newFilteredCommits.length > 0) {
       this.emitUpdate()
     }
 
-    if (latestCompareState.commitSearchQuery !== searchQuery) {
+    if (compareState.commitSearchQuery !== searchQuery) {
       // A pending search query update will refilter and load more if needed
       return
     }
@@ -2471,7 +2484,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
     const numFilteredCommits =
       (searchQuery === filteredHistoryCommitSearchQuery
         ? alreadyFiltered
-        : latestCompareState.filteredHistoryCommitSHAs.length) +
+        : compareState.filteredHistoryCommitSHAs.length) +
       newFilteredCommits.length
     if (numFilteredCommits < MinimumFilteredCommitsToLoad) {
       return this._loadNextCommitBatch(repository, numFilteredCommits)
@@ -3231,7 +3244,7 @@ export class AppStore extends TypedBaseStore<IAppState> {
   ): Promise<boolean> {
     if (
       isRepositoryGitPaused(repository.path) ||
-      isRepositoryAffectedByAssistedCommit(repository.path)
+      (await isRepositoryOverlappingAssistedCommit(repository.path))
     ) {
       return false
     }
@@ -5720,6 +5733,69 @@ export class AppStore extends TypedBaseStore<IAppState> {
     this.emitUpdate()
   }
 
+  /** Resolve authorship independently of credentials, including signed-out accounts. */
+  public getManagedCommitIdentityForPath(path: string) {
+    const settings = this.accountsStore.getCommitIdentitySettings()
+    if (settings.mode !== 'desktop') {
+      return undefined
+    }
+    const resolvedPath = Path.resolve(path)
+    const repositories = this.repositories.map(r =>
+      this.gitStoreCache.getRepository(r)
+    )
+    const repository =
+      repositories.find(r => Path.resolve(r.path) === resolvedPath) ??
+      repositories.find(
+        r =>
+          (r.mainWorktreePath !== undefined &&
+            Path.resolve(r.mainWorktreePath) === resolvedPath) ||
+          (this.repositoryStateCache.has(r) &&
+            this.repositoryStateCache
+              .get(r)
+              .worktrees.some(w => Path.resolve(w.path) === resolvedPath))
+      )
+    const account =
+      repository === undefined ? null : getRepositoryAccountIdentity(repository)
+    if (account === null) {
+      return undefined
+    }
+    const identity = settings.identities.find(i => isSameAccount(i, account))
+    if (identity === undefined) {
+      throw new Error(
+        'Sign in to the repository account once to initialize its managed commit identity.'
+      )
+    }
+    return identity
+  }
+
+  /** This shouldn't be called directly. See 'Dispatcher'. */
+  public async _updateCommitIdentitySettings(
+    mode: CommitIdentityMode,
+    edits: ReadonlyArray<ICommitIdentityEdit>
+  ): Promise<void> {
+    this.accountsStore.updateCommitIdentitySettings(mode, edits)
+    if (this.selectedRepository instanceof Repository) {
+      await this._refreshAuthor(this.selectedRepository)
+    }
+    this.emitUpdate()
+  }
+
+  /** This shouldn't be called directly. See 'Dispatcher'. */
+  public async _updateCommitEmail(
+    repository: Repository,
+    email: string
+  ): Promise<void> {
+    const identity = this.getManagedCommitIdentityForPath(repository.path)
+    if (identity === undefined) {
+      await setGlobalConfigValue('user.email', email)
+    } else {
+      this.accountsStore.updateCommitIdentitySettings('desktop', [
+        { endpoint: identity.endpoint, login: identity.login, email },
+      ])
+    }
+    await this._refreshAuthor(repository)
+  }
+
   private async _refreshWorktrees(repository: Repository): Promise<void> {
     try {
       const worktrees = await listWorktrees(repository)
@@ -6692,6 +6768,10 @@ export class AppStore extends TypedBaseStore<IAppState> {
       return
     }
 
+    if (this.accountsStore.getCommitIdentitySettings().mode === 'desktop') {
+      await this._refreshAuthor(repository)
+    }
+
     this.stopPullRequestUpdater()
     this.startPullRequestUpdater(repository)
     this.clearBranchProtectionState(repository)
@@ -7119,6 +7199,19 @@ export class AppStore extends TypedBaseStore<IAppState> {
     )
   }
 
+  /** This shouldn't be called directly. See `Dispatcher`. */
+  public async _updateRepositoryIconAppearance(
+    repository: Repository,
+    icon: string | null,
+    iconColor: string | null
+  ): Promise<void> {
+    await this.repositoriesStore.updateRepositoryIconAppearance(
+      repository,
+      icon,
+      iconColor
+    )
+  }
+
   private updatePushPullFetchProgress(
     repository: Repository,
     pushPullFetchProgress: Progress | null
@@ -7444,6 +7537,10 @@ export class AppStore extends TypedBaseStore<IAppState> {
     if (this.isWorktreeMoving(repository)) {
       return false
     }
+    this.assistedCommits.state.assertAvailable(repository)
+    if (this.repositoryStateCache.get(repository).isCommitting) {
+      return false
+    }
     return this.withAssistedCommitMutationResources(repository, async () => {
       this.assistedCommits.state.assertAvailable(repository)
       const state = this.repositoryStateCache.get(repository)
@@ -7479,6 +7576,10 @@ export class AppStore extends TypedBaseStore<IAppState> {
     fn: (signal: AbortSignal) => Promise<boolean>
   ): Promise<boolean> {
     if (this.isWorktreeMoving(repository)) {
+      return false
+    }
+    this.assistedCommits.state.assertAvailable(repository)
+    if (this.repositoryStateCache.get(repository).isGeneratingCommitMessage) {
       return false
     }
     return this.withAssistedCommitMutationResources(repository, async () => {
@@ -7527,6 +7628,10 @@ export class AppStore extends TypedBaseStore<IAppState> {
     fn: () => Promise<void>
   ): Promise<void> {
     if (this.isWorktreeMoving(repository)) {
+      return
+    }
+    this.assistedCommits.state.assertAvailable(repository)
+    if (this.repositoryStateCache.get(repository).isPushPullFetchInProgress) {
       return
     }
     return this.withAssistedCommitMutationResources(repository, async () => {
@@ -11255,11 +11360,102 @@ export class AppStore extends TypedBaseStore<IAppState> {
     this.adoptRepository(updated)
     this.setRepositories(await this.repositoriesStore.getAll())
     this.updateRepositorySelectionAfterRepositoriesChanged()
+    if (this.isSelectedRepository(updated)) {
+      await this._refreshAuthor(updated)
+    }
     this.emitUpdate()
     return updated
   }
 
-  /** Show account choices in order, since only one account dialog can be open. */
+  /** This shouldn't be called directly. See 'Dispatcher'. */
+  public async _showManageAccountRepositories(account: Account) {
+    await this._showPopup({
+      type: PopupType.ManageAccountRepositories,
+      account,
+    })
+  }
+
+  /**
+   * Begin a sign-in started from Account settings.
+   *
+   * When it adds a previously unknown account whose host has tracked
+   * repositories, offer to assign repositories to it. Signing in again to an
+   * existing account only refreshes its credentials and offers nothing.
+   *
+   * This shouldn't be called directly. See 'Dispatcher'.
+   */
+  public async _showAccountSettingsSignIn(
+    kind: AccountSettingsSignInKind
+  ): Promise<void> {
+    const previous = await this.accountsStore.getAll()
+    const onResult = (result: SignInResult) => {
+      if (
+        result.kind !== 'success' ||
+        !isPreviouslyUnknownAccount(previous, result.account)
+      ) {
+        return
+      }
+      this.offerToManageNewAccountRepositories(result.account).catch(e =>
+        log.error('Unable to offer repositories for a new account', e)
+      )
+    }
+    if (kind === 'dotcom') {
+      this._beginDotComSignIn(onResult)
+    } else if (kind === 'bitbucket') {
+      this._beginBitbucketSignIn(onResult)
+    } else if (kind === 'gitlab') {
+      this._beginGitLabSignIn(onResult)
+    } else if (kind === 'codeberg') {
+      this._beginCodebergSignIn(onResult)
+    } else if (kind === 'gitea') {
+      this._beginGiteaSignIn(onResult)
+    } else if (typeof kind === 'object') {
+      this._beginSelfHostedSignIn(kind.selfHosted, onResult)
+    } else {
+      this._beginEnterpriseSignIn(onResult)
+    }
+    await this._showPopup({ type: PopupType.SignIn })
+  }
+
+  private async offerToManageNewAccountRepositories(account: Account) {
+    const repositories = await this.repositoriesStore.getAll()
+    if (getRepositoriesForAccountHost(repositories, account).length > 0) {
+      this._closePopup(PopupType.SignIn)
+      await this._showManageAccountRepositories(account)
+    }
+  }
+
+  /**
+   * Assign the selected repositories to the account and clear the
+   * assignment of shown repositories that were assigned to it but are no
+   * longer selected. Other repositories keep their assignment.
+   *
+   * This shouldn't be called directly. See 'Dispatcher'.
+   */
+  public async _updateAccountRepositories(
+    account: Account,
+    shown: ReadonlySet<number>,
+    selected: ReadonlySet<number>
+  ): Promise<void> {
+    const accounts = await this.accountsStore.getAll()
+    if (!accounts.some(a => isSameAccount(a, account))) {
+      throw new Error(
+        `@${account.login} is no longer signed in. Sign in again to assign repositories to it.`
+      )
+    }
+    const current = (await this.repositoriesStore.getAll()).filter(r =>
+      shown.has(r.id)
+    )
+    const changes = getAccountRepositoryChanges(current, account, selected)
+    if (changes.length === 0) {
+      return
+    }
+    await this.repositoriesStore.updateRepositoryAccounts(changes)
+    this.setRepositories(await this.repositoriesStore.getAll())
+    this.updateRepositorySelectionAfterRepositoriesChanged()
+    this.emitUpdate()
+  }
+
   public async _chooseRepositoryAccount(
     repository: RepositoryWithGitHubRepository,
     accounts?: ReadonlyArray<Account>
@@ -11741,13 +11937,36 @@ export class AppStore extends TypedBaseStore<IAppState> {
   ): Promise<T> {
     this.assistedCommits.state.assertAvailable(repository)
     return withRepositoryGitOperation(repository.path, 'mutation', async () => {
-      const resources = await getAssistedCommitProtectedPaths(repository.path)
-      const paths = [
-        ...new Set(
-          await Promise.all(resources.map(path => canonicalMutationPath(path)))
-        ),
-      ]
-      return withRepositoryGitResourceMutation(paths, operation)
+      if (hasActiveAssistedCommitProtection()) {
+        const resources = await getAssistedCommitProtectedPaths(repository.path)
+        const paths = [
+          ...new Set(
+            await Promise.all(
+              resources.map(path => canonicalMutationPath(path))
+            )
+          ),
+        ]
+        return withRepositoryGitResourceMutation(paths, operation)
+      }
+      const canonical = await canonicalMutationPath(repository.path)
+      if (hasActiveAssistedCommitProtection()) {
+        const resources = await getAssistedCommitProtectedPaths(repository.path)
+        const paths = [
+          ...new Set(
+            await Promise.all(
+              resources.map(path => canonicalMutationPath(path))
+            )
+          ),
+        ]
+        return withRepositoryGitResourceMutation(paths, operation)
+      }
+      const paths =
+        repository.path === canonical
+          ? [canonical]
+          : [repository.path, canonical]
+      return withRepositoryGitResourceMutation(paths, operation, {
+        unresolvedRepositoryPath: repository.path,
+      })
     })
   }
 

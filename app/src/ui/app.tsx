@@ -75,6 +75,7 @@ import {
 } from './toolbar'
 import { iconForRepository, OcticonSymbol } from './octicons'
 import * as octicons from './octicons/octicons.generated'
+import { getCustomRepositoryIconProps } from './octicons/repository-icon'
 import {
   showCertificateTrustDialog,
   sendReady,
@@ -101,8 +102,10 @@ import type { IBYOKProvider } from '../lib/copilot/byok'
 import { getConflictResolutionModelDisplay } from '../lib/copilot/conflict-resolution-model'
 import { OpenWithExternalEditor } from './open-with-external-editor/open-with-external-editor'
 import { RepositorySettings } from './repository-settings'
+import { RepositorySettingsTab } from './repository-settings/repository-settings'
 import { RepositoryAccountDialog } from './repository-account/repository-account-dialog'
 import { ConfirmAccountSignOut } from './repository-account/confirm-account-sign-out'
+import { ManageAccountRepositoriesDialog } from './repository-account/manage-account-repositories-dialog'
 import { AppError } from './app-error'
 import { MissingRepository } from './missing-repository'
 import { AddExistingRepository, CreateRepository } from './add-repository'
@@ -333,6 +336,11 @@ export class App extends React.Component<IAppProps, IAppState> {
   private getOnPopupDismissedFn = memoizeOne((popupId: number) => {
     return () => this.onPopupDismissed(popupId)
   })
+
+  private getLocalRepositories = memoizeOne(
+    (repositories: ReadonlyArray<Repository | CloningRepository>) =>
+      repositories.filter((r): r is Repository => r instanceof Repository)
+  )
 
   public constructor(props: IAppProps) {
     super(props)
@@ -1986,6 +1994,7 @@ export class App extends React.Component<IAppProps, IAppState> {
         return (
           <Preferences
             key="preferences"
+            commitIdentitySettings={this.state.commitIdentitySettings}
             initialSelectedTab={popup.initialSelectedTab}
             dispatcher={this.props.dispatcher}
             accounts={this.state.accounts}
@@ -2126,6 +2135,17 @@ export class App extends React.Component<IAppProps, IAppState> {
             onDismissed={onPopupDismissedFn}
           />
         )
+      case PopupType.ManageAccountRepositories:
+        return (
+          <ManageAccountRepositoriesDialog
+            key="manage-account-repositories"
+            account={popup.account}
+            accounts={this.state.accounts}
+            repositories={this.getLocalRepositories(this.state.repositories)}
+            dispatcher={this.props.dispatcher}
+            onDismissed={onPopupDismissedFn}
+          />
+        )
       case PopupType.RepositorySettings: {
         const repository = popup.repository
         const state = this.props.repositoryStateManager.get(repository)
@@ -2137,6 +2157,7 @@ export class App extends React.Component<IAppProps, IAppState> {
         return (
           <RepositorySettings
             key={`repository-settings-${repository.hash}`}
+            commitIdentitySettings={this.state.commitIdentitySettings}
             initialSelectedTab={popup.initialSelectedTab}
             remote={state.remote}
             dispatcher={this.props.dispatcher}
@@ -2766,6 +2787,7 @@ export class App extends React.Component<IAppProps, IAppState> {
 
         return (
           <CommitMessageDialog
+            commitIdentityMode={this.state.commitIdentitySettings.mode}
             key="commit-message"
             autocompletionProviders={autocompletionProviders}
             branch={currentBranchName}
@@ -3919,7 +3941,10 @@ export class App extends React.Component<IAppProps, IAppState> {
    * Show the settings for a repository that may not be selected, without
    * changing the selection.
    */
-  private showRepositorySettingsFor = async (repository: Repository) => {
+  private showRepositorySettingsFor = async (
+    repository: Repository,
+    initialSelectedTab?: RepositorySettingsTab
+  ) => {
     const selected = this.state.selectedState?.repository
     // The dialog reads the remote from the repository's state, which is only
     // loaded once the repository has been refreshed.
@@ -3930,6 +3955,7 @@ export class App extends React.Component<IAppProps, IAppState> {
     this.props.dispatcher.showPopup({
       type: PopupType.RepositorySettings,
       repository,
+      initialSelectedTab,
     })
   }
 
@@ -4085,6 +4111,7 @@ export class App extends React.Component<IAppProps, IAppState> {
     if (repository) {
       const alias = repository instanceof Repository ? repository.alias : null
       icon = iconForRepository(repository)
+      icon = getCustomRepositoryIconProps(repository).symbol ?? icon
       title = alias ?? repository.name
       if (selection?.type === SelectionType.Repository) {
         title += this.getWorktreeSuffix(repository, selection.state.worktrees)
@@ -4163,10 +4190,10 @@ export class App extends React.Component<IAppProps, IAppState> {
     }
 
     const onChangeRepositoryAlias = (repository: Repository) => {
-      this.props.dispatcher.showPopup({
-        type: PopupType.ChangeRepositoryAlias,
+      this.showRepositorySettingsFor(
         repository,
-      })
+        RepositorySettingsTab.Appearance
+      )
     }
 
     const onRemoveRepositoryAlias = (repository: Repository) => {
@@ -4616,6 +4643,7 @@ export class App extends React.Component<IAppProps, IAppState> {
     if (selectedState.type === SelectionType.Repository) {
       return (
         <RepositoryView
+          commitIdentityMode={this.state.commitIdentitySettings.mode}
           ref={this.repositoryViewRef}
           // When switching repositories we want to remount the RepositoryView
           // component to reset the scroll positions.
@@ -4913,6 +4941,10 @@ export class App extends React.Component<IAppProps, IAppState> {
       login
     )
     if (userContributions === null) {
+      return
+    }
+
+    if (userContributions.length === 0) {
       // This will prevent unnecessary release note retrieval on every time the
       // app is opened for a non-contributor.
       updateLastThankYou(

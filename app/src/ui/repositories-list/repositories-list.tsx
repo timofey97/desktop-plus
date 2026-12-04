@@ -73,6 +73,7 @@ import {
 import { getEditorOverrideLabel } from '../../models/editor-override'
 import { AriaLiveContainer } from '../accessibility/aria-live-container'
 import classNames from 'classnames'
+import { RepositorySettingsTab } from '../repository-settings/repository-settings'
 
 const BlankSlateImage = encodePathAsUrl(__dirname, 'static/empty-no-repo.svg')
 
@@ -139,7 +140,10 @@ interface IRepositoriesListProps {
   ) => void
 
   /** Called when the repository's settings should be shown. */
-  readonly onShowRepositorySettings: (repository: Repository) => void
+  readonly onShowRepositorySettings: (
+    repository: Repository,
+    initialSelectedTab?: RepositorySettingsTab
+  ) => void
 
   readonly dispatcher: Dispatcher
 
@@ -1691,10 +1695,10 @@ export class RepositoriesList extends React.Component<
   }
 
   private onChangeRepositoryAlias = (repository: Repository) => {
-    this.props.dispatcher.showPopup({
-      type: PopupType.ChangeRepositoryAlias,
+    this.props.onShowRepositorySettings(
       repository,
-    })
+      RepositorySettingsTab.Appearance
+    )
   }
 
   private onRemoveRepositoryAlias = (repository: Repository) => {
