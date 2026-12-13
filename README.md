@@ -6,7 +6,7 @@ This is an **up-to-date** fork of [GitHub Desktop](https://desktop.github.com) w
 > This is a community-maintained project. It **is not** an official GitHub product. 
 
 ## Highlights 👀
-| <h4>Search commits by title, message, tag, or hash</h4> | <h4>Rich integration with all major Git platforms [^1]</h4> |
+| <h4>Search commits by message, tag, hash, or author</h4> | <h4>Rich integration with all major Git platforms [^1]</h4> |
 | :---: | :---: |
 | <img src="docs/assets/desktop-plus-demo-search.webp" alt="Commit search" width="450"> | <img src="docs/assets/desktop-plus-demo-multiaccount.webp" alt="Multiple accounts" width="450"> |
 | <h4>Create multiple stashes per branch</h4> | <h4>Visualize the Commit Graph</h4> |
@@ -14,7 +14,7 @@ This is an **up-to-date** fork of [GitHub Desktop](https://desktop.github.com) w
 | <h4>Buttons optimized for visual recognition</h4> | <h4>Quickly find unpushed branches</h4> |
 | <img src="docs/assets/desktop-plus-demo-stash-header.webp" alt="Stash header" width="450"> | <img src="docs/assets/desktop-plus-demo-push-indicator.webp" alt="Branch push indicator" width="450"> |
 
-[^1]: Rich integration with GitHub, GitHub Enterprise, Bitbucket Cloud, GitLab Cloud, self-hosted GitLab, Codeberg Cloud, self-hosted Forgejo, Gitea Cloud, and self-hosted Gitea. Multi-account support is available for all of them (e.g., sign in to multiple GitHub accounts at the same time).
+[^1]: Rich integration with GitHub, GitHub Enterprise, Bitbucket Cloud, GitLab Cloud, self-hosted GitLab, Codeberg Cloud, self-hosted Forgejo, Gitea Cloud, and self-hosted Gitea. You can sign in to multiple accounts on each of them at the same time.
 
 ## Additional Features in Desktop Plus ✨
 
@@ -191,6 +191,45 @@ You can also build from source by installing `desktop-plus` or `desktop-plus-git
 
 </details>
 
+
+### NixOS (Nix)
+
+<details>
+<summary>Click to expand</summary>
+
+#### Option 1: Installing the unofficial Nix flake
+
+Add the following to your `flake.nix` inputs:
+
+```nix
+inputs = {
+  # Your existing inputs...
+
+  desktop-plus.url = "github:clinasama/desktop-plus-flake";
+};
+```
+
+Then, add `desktop-plus` to your `environment.systemPackages` or `home.packages`:
+
+```nix
+{
+  environment.systemPackages = [
+    # Your existing packages...
+    inputs.desktop-plus.packages.${pkgs.system}.default
+  ];
+}
+```
+
+> **Note:** The Nix flake is unofficial and maintained by the community. Use at your own risk.
+
+
+#### Option 2: Installing the flatpak
+
+First, [set up Flatpak and the Flathub repository](https://flathub.org/en/setup/NixOS) if you haven't already. Then, follow the [Flatpak instructions below](#flatpak-any-distro).
+
+---
+
+</details>
 
 ### Flatpak (any distro)
 

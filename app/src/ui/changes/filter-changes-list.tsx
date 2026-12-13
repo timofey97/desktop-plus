@@ -30,7 +30,6 @@ import { Author, UnknownAuthor } from '../../models/author'
 import { Checkbox, CheckboxValue } from '../lib/checkbox'
 import { CommitOptions, IFileListFilterState } from '../../lib/app-state'
 import {
-  isSafeFileExtension,
   DefaultEditorLabel,
   CopyFilePathLabel,
   RevealInFileManagerLabel,
@@ -39,6 +38,7 @@ import {
   CopySelectedPathsLabel,
   CopySelectedRelativePathsLabel,
 } from '../lib/context-menu'
+import { getDefaultFileAction } from '../lib/default-file-action'
 import { CommitMessage } from './commit-message'
 import { ChangedFile } from './changed-file'
 import { IAutocompletionProvider } from '../autocompletion'
@@ -746,7 +746,7 @@ export class FilterChangesList extends React.Component<
     event: React.MouseEvent<HTMLDivElement>
   ) => {
     const folder = this.folderRows.get(path)
-    if (folder === undefined || this.props.isCommitting) {
+    if (folder === undefined || this.isSelectionDisabled) {
       return
     }
 
@@ -754,15 +754,36 @@ export class FilterChangesList extends React.Component<
 
     const { files } = folder
     const { repository, dispatcher, workingDirectory } = this.props
+    const allChanges = files.length === workingDirectory.files.length
     const canChange = this.props.rebaseConflictState === null
 
     showContextualMenu([
       {
-        label: __DARWIN__ ? 'Expand Recursively' : 'Expand recursively',
+        label: __DARWIN__
+          ? 'Discard Changes in Folder…'
+          : 'Discard changes in folder…',
+        action: () =>
+          this.props.onDiscardChangesFromFiles(files, allChanges, false),
+        enabled: canChange,
+      },
+      {
+        label: __DARWIN__
+          ? 'Stash Changes in Folder'
+          : 'Stash changes in folder',
+        action: () => this.props.onStashChangesFromFiles(files, allChanges),
+        enabled:
+          canChange &&
+          this.props.branch !== null &&
+          this.props.conflictState === null &&
+          !hasConflictedFiles(workingDirectory),
+      },
+      { type: 'separator' },
+      {
+        label: __DARWIN__ ? 'Expand Folder' : 'Expand folder',
         action: () => this.setFoldersCollapsedRecursively(path, false),
       },
       {
-        label: __DARWIN__ ? 'Collapse Recursively' : 'Collapse recursively',
+        label: __DARWIN__ ? 'Collapse Folder' : 'Collapse folder',
         action: () => this.setFoldersCollapsedRecursively(path, true),
       },
       { type: 'separator' },
@@ -781,18 +802,6 @@ export class FilterChangesList extends React.Component<
         enabled: canChange,
       },
       { type: 'separator' },
-      {
-        label: __DARWIN__
-          ? 'Discard All Changes in Folder…'
-          : 'Discard all changes in folder…',
-        action: () =>
-          this.props.onDiscardChangesFromFiles(
-            files,
-            files.length === workingDirectory.files.length,
-            false
-          ),
-        enabled: canChange,
-      },
       {
         label: __DARWIN__
           ? 'Ignore Folder (Add to .gitignore)'
@@ -1072,8 +1081,7 @@ export class FilterChangesList extends React.Component<
   ): ReadonlyArray<IMenuItem> {
     const { id, path, status } = file
 
-    const extension = Path.extname(path)
-    const isSafeExtension = isSafeFileExtension(extension)
+    const canOpenWithDefaultProgram = getDefaultFileAction(path) === 'open'
 
     const { workingDirectory, selectedFileIDs } = this.props
 
@@ -1209,7 +1217,7 @@ export class FilterChangesList extends React.Component<
       {
         label: OpenWithDefaultProgramLabel,
         action: () => this.props.onOpenItem(path),
-        enabled: enabled && isSafeExtension,
+        enabled: enabled && canOpenWithDefaultProgram,
       }
     )
 
@@ -1221,8 +1229,7 @@ export class FilterChangesList extends React.Component<
   ): ReadonlyArray<IMenuItem> {
     const { path, status } = file
 
-    const extension = Path.extname(path)
-    const isSafeExtension = isSafeFileExtension(extension)
+    const canOpenWithDefaultProgram = getDefaultFileAction(path) === 'open'
 
     const items = new Array<IMenuItem>()
 
@@ -1243,7 +1250,7 @@ export class FilterChangesList extends React.Component<
       {
         label: OpenWithDefaultProgramLabel,
         action: () => this.props.onOpenItem(path),
-        enabled: enabled && isSafeExtension,
+        enabled: enabled && canOpenWithDefaultProgram,
       }
     )
 
