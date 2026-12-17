@@ -120,7 +120,7 @@ trap 'rm -rf "$tmp"' EXIT
 zip="$cache_dir/$tag.zip"
 if [ ! -f "$zip" ]; then
   echo "$(date '+%F %T') Downloading $tag..."
-  if ! gh release download "$tag" --repo "$repo" --pattern '*.zip' --dir "$tmp/download"; then
+  if ! gh release download "$tag" --repo "$repo" --pattern '*-arm64.zip' --dir "$tmp/download"; then
     echo "$(date '+%F %T') Download failed."
     [ "$mode" = "--auto" ] && exit 0
     exit 1
