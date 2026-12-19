@@ -86,6 +86,7 @@ import {
   parseModelKey,
 } from '../copilot/byok'
 import { getConflictResolutionModelDisplay } from '../copilot/conflict-resolution-model'
+import { selectFilesForCommitMessageDiff } from '../copilot-commit-message'
 import type {
   CopilotModelRequest,
   CopilotProviderConfig,
@@ -5993,6 +5994,19 @@ export class AppStore extends TypedBaseStore<IAppState> {
 
   /** This shouldn't be called directly. See `Dispatcher`. */
   public async _showFoldout(foldout: Foldout): Promise<void> {
+    if (
+      (foldout.type === FoldoutType.Branch ||
+        foldout.type === FoldoutType.Worktree) &&
+      this.selectedRepository instanceof Repository &&
+      (isAssistedCommitRepositoryLocked(
+        this.repositoryStateCache.get(this.selectedRepository).changesState
+          .assistedCommit
+      ) ||
+        isRepositoryAffectedByAssistedCommit(this.selectedRepository.path))
+    ) {
+      return
+    }
+
     this.currentFoldout = foldout
 
     // Showing the worktree foldout makes the worktree dropdown visible even
@@ -9318,7 +9332,9 @@ export class AppStore extends TypedBaseStore<IAppState> {
           undefined
         const diff = await getFilesDiffText(
           repository,
-          filesSelected,
+          commitToAmend
+            ? filesSelected
+            : selectFilesForCommitMessageDiff(filesSelected),
           commitToAmend ? `${commitToAmend}^` : undefined
         )
         if (!diff) {
@@ -10681,9 +10697,9 @@ export class AppStore extends TypedBaseStore<IAppState> {
     }
   }
 
-  /** Takes a URL and opens it using the system default application */
+  /** Opens an HTTP(S) URL in the system default browser. */
   public _openInBrowser(url: string): Promise<boolean> {
-    return shell.openExternal(url)
+    return shell.openInBrowser(url)
   }
 
   public async _getBranchNamePresets(

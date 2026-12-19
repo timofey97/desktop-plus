@@ -3110,7 +3110,6 @@ export class App extends React.Component<IAppProps, IAppState> {
           currentBranch,
           defaultBranch,
           imageDiffType,
-          externalEditorLabel,
           nonLocalCommitSHA,
           prRecentBaseBranches,
           repository,
@@ -3132,7 +3131,7 @@ export class App extends React.Component<IAppProps, IAppState> {
             pullRequestState={pullRequestState}
             prRecentBaseBranches={prRecentBaseBranches}
             repository={repository}
-            externalEditorLabel={externalEditorLabel}
+            externalEditorLabel={this.getExternalEditorLabel(repository)}
             showDiffMinimap={this.state.showDiffMinimap}
             wrapDiffLines={this.state.wrapDiffLines}
             showSideBySideDiff={showSideBySideDiff}
