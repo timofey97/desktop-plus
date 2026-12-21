@@ -116,20 +116,27 @@ function Find-Gh {
   return $null
 }
 
-# Latest release plus its Windows archive; uses gh when available, the public API otherwise.
+# Newest release that already has the Windows archive (the macOS build creates the release,
+# the Windows build attaches its .tar.gz a few minutes later); uses gh when available, the public API otherwise.
 function Get-LatestRelease {
   $gh = Find-Gh
   if ($gh) {
-    $json = & $gh release view --repo $repo --json 'tagName,assets' 2>$null
-    if ($LASTEXITCODE -eq 0 -and $json) {
-      $r = $json | ConvertFrom-Json
-      $asset = $r.assets | Where-Object { $_.name -like '*-windows.zip' } | Select-Object -First 1
-      return @{ Tag = $r.tagName; Asset = $asset.name; Url = $asset.url; Gh = $gh }
+    $tags = & $gh release list --repo $repo --limit 5 --json tagName --jq '.[].tagName' 2>$null
+    if ($LASTEXITCODE -eq 0 -and $tags) {
+      foreach ($t in $tags) {
+        $r = & $gh release view $t --repo $repo --json 'tagName,assets' 2>$null | ConvertFrom-Json
+        $asset = $r.assets | Where-Object { $_.name -like '*-windows.tar.gz' } | Select-Object -First 1
+        if ($asset) { return @{ Tag = $r.tagName; Asset = $asset.name; Url = $asset.url; Gh = $gh } }
+      }
+      return @{ Tag = $null; Asset = $null; Url = $null; Gh = $gh }
     }
   }
-  $r = Invoke-RestMethod "https://api.github.com/repos/$repo/releases/latest" -Headers @{ 'User-Agent' = 'desktop-plus-update' }
-  $asset = $r.assets | Where-Object { $_.name -like '*-windows.zip' } | Select-Object -First 1
-  return @{ Tag = $r.tag_name; Asset = $asset.name; Url = $asset.browser_download_url; Gh = $null }
+  $list = Invoke-RestMethod "https://api.github.com/repos/$repo/releases?per_page=5" -Headers @{ 'User-Agent' = 'desktop-plus-update' }
+  foreach ($r in $list) {
+    $asset = $r.assets | Where-Object { $_.name -like '*-windows.tar.gz' } | Select-Object -First 1
+    if ($asset) { return @{ Tag = $r.tag_name; Asset = $asset.name; Url = $asset.browser_download_url; Gh = $null } }
+  }
+  return @{ Tag = $null; Asset = $null; Url = $null; Gh = $null }
 }
 
 # ---- modes -----------------------------------------------------------------
@@ -201,7 +208,7 @@ if ((Test-Path $installedFile) -and ((Get-Content $installedFile -Raw).Trim() -e
   return
 }
 
-$zip = Join-Path $cacheDir "$tag.zip"
+$zip = Join-Path $cacheDir "$tag.tar.gz"
 if (-not (Test-Path $zip)) {
   Log "Downloading $tag..."
   $tmpZip = "$zip.part"
@@ -209,9 +216,9 @@ if (-not (Test-Path $zip)) {
     if ($rel.Gh) {
       $tmpDl = Join-Path $cacheDir 'download'
       if (Test-Path $tmpDl) { Remove-Item -Recurse -Force $tmpDl }
-      & $rel.Gh release download $tag --repo $repo --pattern '*-windows.zip' --dir $tmpDl
+      & $rel.Gh release download $tag --repo $repo --pattern '*-windows.tar.gz' --dir $tmpDl
       if ($LASTEXITCODE) { throw 'gh release download failed' }
-      Move-Item (Get-ChildItem $tmpDl -Filter *.zip | Select-Object -First 1).FullName $tmpZip -Force
+      Move-Item (Get-ChildItem $tmpDl -Filter *.tar.gz | Select-Object -First 1).FullName $tmpZip -Force
       Remove-Item -Recurse -Force $tmpDl
     } else {
       Invoke-WebRequest $rel.Url -OutFile $tmpZip -UseBasicParsing -Headers @{ 'User-Agent' = 'desktop-plus-update' }
@@ -222,7 +229,7 @@ if (-not (Test-Path $zip)) {
     if ($Auto) { return }
     exit 1
   }
-  Get-ChildItem $cacheDir -Filter *.zip | Remove-Item -Force
+  Get-ChildItem $cacheDir -Filter *.tar.gz | Remove-Item -Force
   Move-Item $tmpZip $zip -Force
 }
 
@@ -243,7 +250,9 @@ if ($Auto -and (Test-Running)) {
 
 $extract = Join-Path $cacheDir 'extract'
 if (Test-Path $extract) { Remove-Item -Recurse -Force $extract }
-Expand-Archive -LiteralPath $zip -DestinationPath $extract
+New-Item -ItemType Directory -Path $extract | Out-Null
+& "$env:SystemRoot\System32\tar.exe" -xzf $zip -C $extract
+if ($LASTEXITCODE) { Log 'Could not unpack the archive.'; if ($Auto) { return }; exit 1 }
 Install-App $extract $tag
 Remove-Item -Force $zip -ErrorAction SilentlyContinue
 
