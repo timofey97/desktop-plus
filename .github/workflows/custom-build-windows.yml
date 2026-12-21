@@ -51,7 +51,8 @@ jobs:
         shell: pwsh
         run: |
           $app = Get-ChildItem dist -Directory -Filter '*-win32-x64' | Select-Object -First 1
-          tar -czf "Desktop-Plus-$env:APP_VERSION-custom-x64-windows.tar.gz" -C $app.FullName .
+          # -L stores the target of symbolic links, which Windows cannot recreate when unpacking
+          & "$env:SystemRoot\System32\tar.exe" -czLf "Desktop-Plus-$env:APP_VERSION-custom-x64-windows.tar.gz" -C $app.FullName .
       - name: Attach to the release made by the macOS build
         shell: bash
         env:

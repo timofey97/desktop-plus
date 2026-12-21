@@ -14,6 +14,7 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'  # the progress bar makes Invoke-WebRequest many times slower
 $repo = 'timofey97/desktop-plus'
 $installDir = Join-Path $env:LOCALAPPDATA 'Programs\Desktop Plus'
 $exeName = 'DesktopPlus.exe'
@@ -252,7 +253,11 @@ $extract = Join-Path $cacheDir 'extract'
 if (Test-Path $extract) { Remove-Item -Recurse -Force $extract }
 New-Item -ItemType Directory -Path $extract | Out-Null
 & "$env:SystemRoot\System32\tar.exe" -xzf $zip -C $extract
-if ($LASTEXITCODE) { Log 'Could not unpack the archive.'; if ($Auto) { return }; exit 1 }
+if ($LASTEXITCODE) {
+  # Windows cannot create symbolic links without extra rights; older archives contain a few (gitignore templates).
+  if (Test-Path (Join-Path $extract $exeName)) { Log 'Some symbolic links in the archive were skipped.' }
+  else { Log 'Could not unpack the archive.'; if ($Auto) { return }; exit 1 }
+}
 Install-App $extract $tag
 Remove-Item -Force $zip -ErrorAction SilentlyContinue
 
