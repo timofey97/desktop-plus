@@ -1,0 +1,71 @@
+name: Build custom app (Windows)
+
+# Independent of the macOS build (custom-build.yml): builds in parallel and, once the macOS
+# job has created the release, attaches a .tar.gz to it. The macOS updater only downloads
+# *.zip, so this archive never reaches it.
+
+on:
+  push:
+    branches:
+      - custom
+    paths-ignore:
+      - 'custom/**'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: custom-build-windows
+  cancel-in-progress: true
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          fetch-depth: 0
+      - name: Compute app version from the latest upstream release
+        shell: bash
+        run: |
+          git fetch --quiet --tags https://github.com/desktop-plus/desktop-plus.git
+          tag=$(git describe --tags --abbrev=0 --match 'v[0-9]*' --exclude '*-*')
+          version=${tag#v}
+          IFS=. read -r major minor patch rest <<< "$version"
+          echo "APP_VERSION=$version" >> "$GITHUB_ENV"
+          echo "SEMVER_COMPATIBLE_VERSION=$major.$minor.$patch${rest:+-r$rest}" >> "$GITHUB_ENV"
+      - id: node
+        shell: bash
+        run: echo "version=$(cat .nvmrc)" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/setup-ci-environment
+        with:
+          node-version: ${{ steps.node.outputs.version }}
+          arch: x64
+      - name: Build production app
+        shell: bash
+        run: env -u GITHUB_ACTIONS npm run build:prod
+      - name: Pack
+        shell: pwsh
+        run: |
+          $app = Get-ChildItem dist -Directory -Filter '*-win32-x64' | Select-Object -First 1
+          # -L stores the target of symbolic links, which Windows cannot recreate when unpacking
+          & "$env:SystemRoot\System32\tar.exe" -czLf "Desktop-Plus-$env:APP_VERSION-custom-x64-windows.tar.gz" -C $app.FullName .
+      - name: Attach to the release made by the macOS build
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.SYNC_TOKEN || github.token }}
+        run: |
+          tag="custom-$APP_VERSION-${GITHUB_SHA::7}"
+          for i in $(seq 1 60); do
+            if gh release view "$tag" >/dev/null 2>&1; then
+              gh release upload "$tag" "Desktop-Plus-$APP_VERSION-custom-x64-windows.tar.gz" --clobber
+              exit 0
+            fi
+            echo "release $tag does not exist yet, waiting ($i/60)"
+            sleep 30
+          done
+          echo "release $tag never appeared"
+          exit 1
