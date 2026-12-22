@@ -190,8 +190,10 @@ if ($UninstallTask) {
 
 if ($InstallTask) {
   Copy-Item -Force $PSCommandPath $agentScript
-  $arg = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$agentScript`" -Auto"
-  $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument $arg
+  # conhost --headless runs PowerShell without any console window (-WindowStyle Hidden still flashes one);
+  # the "update now?" dialog is a normal window and still appears.
+  $arg = "--headless powershell.exe -NoProfile -ExecutionPolicy Bypass -File `"$agentScript`" -Auto"
+  $action = New-ScheduledTaskAction -Execute 'conhost.exe' -Argument $arg
   $logon = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
   $hourly = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(1) -RepetitionInterval (New-TimeSpan -Hours 1)
   $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
